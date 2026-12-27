@@ -58,6 +58,9 @@ export interface BrokerOptions {
   randomToken?: () => string;
 }
 
+/** Peers one connection may watch; the Devices screen watches each known peer. */
+const MAX_WATCHES = 256;
+
 export class Broker {
   private readonly conns = new Map<Connection, ConnState>();
   private readonly byDevice = new Map<string, Connection>();
@@ -173,6 +176,22 @@ export class Broker {
     });
   }
 
+  /** Whether this connection has completed registration. */
+  isRegistered(conn: Connection): boolean {
+    return !!this.conns.get(conn)?.deviceId;
+  }
+
+  /**
+   * The connection showed a sign of life: slide its session token's expiry.
+   * Without this a session open longer than the TTL would lose /ice (and TURN)
+   * while still connected, since clients only register once per socket.
+   */
+  touch(conn: Connection): void {
+    const token = this.conns.get(conn)?.sessionToken;
+    const session = token ? this.sessions.get(token) : undefined;
+    if (session) session.expiresAt = this.now() + this.sessionTtlMs;
+  }
+
   onMessage(conn: Connection, raw: unknown): void {
     const state = this.conns.get(conn);
     if (!state) return; // message after disconnect
@@ -220,6 +239,9 @@ export class Broker {
           prior.send({ t: 'error', code: 'not-registered', message: 'replaced by a new session' });
           prior.close(4001, 'replaced');
         }
+        // Registering again on the same socket replaces what it held before.
+        if (state.sessionToken) this.sessions.delete(state.sessionToken);
+        if (state.deviceId && state.deviceId !== msg.deviceId) this.releaseDevice(conn, state.deviceId);
         state.deviceId = msg.deviceId;
         state.publicKey = msg.publicKey;
         this.byDevice.set(msg.deviceId, conn);
@@ -242,6 +264,10 @@ export class Broker {
       case 'watch': {
         if (!state.deviceId) {
           conn.send({ t: 'error', code: 'not-registered', message: 'register before watch' });
+          return;
+        }
+        if (state.watching.size >= MAX_WATCHES && !state.watching.has(msg.deviceId)) {
+          conn.send({ t: 'error', code: 'rate-limited', message: `at most ${MAX_WATCHES} watched devices` });
           return;
         }
         state.watching.add(msg.deviceId);
@@ -282,22 +308,24 @@ export class Broker {
 
     // A session token is only valid while its connection is live.
     if (state.sessionToken) this.sessions.delete(state.sessionToken);
-    // Pair codes live only as long as the host's connection.
-    if (state.deviceId) {
-      for (const [code, pc] of this.pairCodes) {
-        if (pc.deviceId === state.deviceId) this.pairCodes.delete(code);
-      }
-    }
 
     for (const target of state.watching) {
-      this.watchers.get(target)?.delete(conn);
+      const set = this.watchers.get(target);
+      set?.delete(conn);
+      if (set?.size === 0) this.watchers.delete(target);
     }
-    // Only clear the device mapping if THIS connection still owns it — a
-    // displaced older connection must not delete the newer one's registration.
-    if (state.deviceId && this.byDevice.get(state.deviceId) === conn) {
-      this.byDevice.delete(state.deviceId);
-      this.notifyWatchers(state.deviceId, false);
-    }
+    if (state.deviceId) this.releaseDevice(conn, state.deviceId);
+  }
+
+  /**
+   * Drop a device's registration and join code, if THIS connection still owns
+   * them: a displaced older connection must not take the newer one's with it.
+   */
+  private releaseDevice(conn: Connection, deviceId: string): void {
+    if (this.byDevice.get(deviceId) !== conn) return;
+    for (const [code, pc] of this.pairCodes) if (pc.deviceId === deviceId) this.pairCodes.delete(code);
+    this.byDevice.delete(deviceId);
+    this.notifyWatchers(deviceId, false);
   }
 
   private notifyWatchers(deviceId: string, online: boolean): void {
