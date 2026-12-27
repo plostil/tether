@@ -15,6 +15,7 @@ primary_region = "iad"
 
 [env]
   PORT = "8080"
+  CLIENT_IP_HEADER = "fly-client-ip"
   # Point these at your separately-hosted coturn:
   # STUN_URIS = "stun:turn.example.com:3478"
   # TURN_URIS = "turn:turn.example.com:3478?transport=udp"

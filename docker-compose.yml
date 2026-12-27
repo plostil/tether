@@ -13,6 +13,8 @@ services:
       dockerfile: Dockerfile
     environment:
       PORT: "8080"
+      # Caddy appends the client's address; the broker reads the last entry.
+      CLIENT_IP_HEADER: "x-forwarded-for"
       # ICE config served at /ice. TURN creds are ephemeral (HMAC of TURN_SECRET).
       STUN_URIS: "stun:${TURN_DOMAIN}:3478"
       TURN_URIS: "turn:${TURN_DOMAIN}:3478?transport=udp,turns:${TURN_DOMAIN}:5349?transport=tcp"

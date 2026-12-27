@@ -3,9 +3,10 @@
 The backend is two services (SPEC §4):
 
 1. **Signaling broker** — the Node/TypeScript rendezvous server (`apps/server`).
-   Stateless, zero external deps, trivially horizontally scalable. Serves
-   `wss://…/signal`, `GET /health`, and `GET /ice` (ICE config with ephemeral
-   TURN credentials).
+   Zero external deps, state in memory only. Serves `wss://…/signal`,
+   `GET /health`, and `GET /ice` (ICE config with ephemeral TURN credentials).
+   The Docker image also serves the web app, so one https address is a complete
+   Tether: open it on both devices and pair.
 2. **TURN/STUN (coturn)** — relay of last resort for the ~5–15% of sessions that
    can't hole-punch. Needs a public IP and an open UDP relay-port range.
 
@@ -22,9 +23,21 @@ be reached, so **Pair a device** is refused with a note. Any static file host
 gets the same behaviour from the normal build (the page probes `config` and
 falls back when nothing answers).
 
-To let the hosted app pair real devices, deploy a broker with option A or B and
-enter its `wss://…/signal` URL under **Settings → Advanced → Broker URL** on
-each device. Every client the page creates then uses that broker.
+To let the hosted app pair real devices, deploy a broker with any option below
+and enter its address (`https://…` or `wss://…/signal`) under **Settings →
+Advanced → Broker URL** on the hosting device, then reload. The QR code carries
+the broker's address, so a device that scans it needs no setup. To join by typed
+code, or to see remembered devices come online, set it on that device too.
+
+## Quickest — Render (broker + app, no server to manage)
+
+`render.yaml` is a Blueprint. In the Render dashboard choose **New → Blueprint**,
+pick this repository, and apply. Then open the service's `https://…` address on
+both devices. This gives you TLS and pairing, but no TURN: devices on networks
+that block direct connections still need option A's coturn.
+
+A free instance sleeps when idle, so the first visit afterwards is slow; the
+page keeps retrying until it answers.
 
 ## Option A — single VM with docker compose (recommended)
 
@@ -50,8 +63,11 @@ Verify:
 
 ```bash
 curl https://$BROKER_DOMAIN/health         # {"ok":true,...}
-curl https://$BROKER_DOMAIN/ice            # iceServers incl. time-limited TURN creds
+npm run check:live -w apps/server -- https://$BROKER_DOMAIN
 ```
+
+The live check registers two throwaway devices, fetches `/ice` with a session
+token, and relays a message between them. It works against any option here.
 
 Caddy terminates TLS and proxies the WebSocket, so clients use
 `wss://$BROKER_DOMAIN/signal`.
@@ -77,9 +93,24 @@ fly deploy
   never in git. The broker and coturn must use the same value.
 - **`/ice` is gated**: callers must register over `/signal` and pass the issued
   token as `Authorization: Bearer <sessionToken>`. Tokens are bound to the live
-  WebSocket connection and expire after `SESSION_TTL` seconds (default 3600).
+  WebSocket connection and expire `SESSION_TTL` seconds (default 3600) after its
+  last sign of life.
   This stops anonymous TURN abuse; TURN creds are additionally scoped per device.
 - **Rotate `TURN_SECRET`** periodically; creds are already short-lived (`TURN_TTL`).
+- **`CLIENT_IP_HEADER`** must name the header your reverse proxy puts the
+  client's address in, or all clients share one join-code budget and one
+  connection allowance. The files here set it: `x-forwarded-for` (last entry) for
+  Caddy, `fly-client-ip` for Fly, `cf-connecting-ip` for Render. Leave it unset
+  when clients connect directly; otherwise they could forge their address.
+- **Limits** (environment variables): `MAX_CONNECTIONS` (2000),
+  `MAX_CONNECTIONS_PER_IP` (64), `MAX_MESSAGE_BYTES` (262144), `RELAY_RATE` (50
+  messages/s per connection), `REGISTER_TIMEOUT_MS` (10000).
+- **Known gap: registration does not prove key possession.** The broker checks
+  that a device id matches its public key, not that the client holds the private
+  key. Someone who has your public key (anyone who saw your QR code) can register
+  as you and knock you offline. They cannot pair as you or read anything: the
+  Noise handshake needs the private key. Closing it takes a challenge step in the
+  wire protocol.
 - coturn is configured to refuse relaying to RFC 1918 / loopback ranges.
 
 ## Scaling notes
