@@ -7,6 +7,8 @@ import { loadOrCreateIdentity } from '../identity-store.ts';
 import { deviceIdFromPublicKey } from '../crypto-noble.ts';
 import type { IBrokerClient } from '../broker-client.ts';
 import { chooseTransport, clientFor, type ClientSpec, type Transport } from './transport.ts';
+import { brokerApiBase } from '../broker-url.ts';
+import { parsePairBroker } from '../pairing.ts';
 import { browserCapabilities } from '../capabilities.ts';
 import { createStore, type Store } from './store.ts';
 import { createRouter, type Router } from './router.ts';
@@ -19,6 +21,10 @@ export interface AppContext {
   identity: StaticKeypair;
   myId: string;
   serverUrl: string;
+  /** The broker's HTTP address (`/ice`, `/pair-code`); '' on loopback. */
+  apiBase: string;
+  /** The broker to name in pairing links; undefined when it served this page. */
+  linkBroker: string | undefined;
   /** True when there is no rendezvous server: the demo runs, real pairing cannot. */
   standalone: boolean;
   transport: Transport;
@@ -64,9 +70,15 @@ export async function createContext(): Promise<AppContext> {
   // means no server: fall back to the in-tab loopback transport.
   const forced = typeof __STANDALONE__ !== 'undefined' && __STANDALONE__;
   const cfg = forced ? null : await fetchRuntimeConfig();
-  const transport = chooseTransport({ brokerUrl: settings.brokerUrl, backend: cfg !== null, forced });
+  // A scanned pairing link wins over Settings: the host waits on that broker.
+  // It holds for this page load only. Whoever wrote the link gains nothing by
+  // choosing the broker, which sees device ids and sealed blobs, never content.
+  const brokerUrl = parsePairBroker(location.hash) ?? settings.brokerUrl;
+  const transport = chooseTransport({ brokerUrl, backend: cfg !== null, forced });
   const standalone = transport.kind === 'loopback';
   const serverUrl = transport.kind === 'ws' ? transport.serverUrl : 'loopback';
+  const apiBase = transport.kind === 'ws' ? brokerApiBase(serverUrl) : '';
+  const linkBroker = transport.kind === 'ws' && new URL(serverUrl).host !== location.host ? serverUrl : undefined;
   store.set({ config: { demo: !!cfg?.demo, turn: !!cfg?.turn, standalone } });
 
   const deviceName = () => settings.deviceName || defaultDeviceName();
@@ -79,7 +91,7 @@ export async function createContext(): Promise<AppContext> {
     }
   });
 
-  const session = new SessionController(client, identity, store, deviceName);
+  const session = new SessionController(client, identity, store, deviceName, apiBase);
   startPresence(client, store);
 
   // navigator online/offline banner
@@ -90,6 +102,8 @@ export async function createContext(): Promise<AppContext> {
     identity,
     myId,
     serverUrl,
+    apiBase,
+    linkBroker,
     standalone,
     transport,
     newClient,

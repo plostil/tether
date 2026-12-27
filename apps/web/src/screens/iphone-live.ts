@@ -98,7 +98,7 @@ export const IphoneLiveScreen: Screen = (root, ctx) => {
     let code = '——————';
     try {
       if (ctx.client.sessionToken) {
-        const r = await fetch('/pair-code', { method: 'POST', headers: { authorization: `Bearer ${ctx.client.sessionToken}` } });
+        const r = await fetch(`${ctx.apiBase}/pair-code`, { method: 'POST', headers: { authorization: `Bearer ${ctx.client.sessionToken}` } });
         if (r.ok) code = ((await r.json()) as { code: string }).code;
       }
     } catch {

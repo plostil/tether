@@ -46,6 +46,14 @@ export const LiveScreen: Screen = (root, ctx) => {
     if (link.state === 'degraded') banners.push(Banner({ tone: 'warn', message: `Connection to ${peerName} dropped. Reconnecting…` }));
     if (sess.refused) banners.push(Banner({ tone: 'info', message: sess.refused }));
     if (sess.fault) banners.push(Banner({ tone: 'fault', message: sess.fault }));
+    if (sess.sharing === 'asked' || sess.sharing === 'stopped') {
+      banners.push(Banner({
+        tone: 'info',
+        testid: 'share-request',
+        message: sess.sharing === 'asked' ? `${peerName} can watch this screen if you share it.` : `You stopped sharing with ${peerName}.`,
+        actions: [Button({ label: sess.sharing === 'asked' ? 'Share this screen' : 'Share again', testid: 'share-now', onClick: () => void ctx.session.shareScreen() })],
+      }));
+    }
     if (sess.audioRefused) {
       banners.push(Banner({ tone: 'info', testid: 'sound-refused', message: `${peerName}'s sound can't play here: ${sess.audioRefused}.` }));
     }
@@ -93,7 +101,7 @@ export const LiveScreen: Screen = (root, ctx) => {
         ),
         ...banners,
         !sess.hasVideo && link.state === 'paired'
-          ? h('div', {}, stage, h('p', { class: 'dim', style: 'font-size:var(--fs-sm)' }, 'Waiting for the screen stream…'))
+          ? h('div', {}, stage, h('p', { class: 'dim', style: 'font-size:var(--fs-sm)' }, sess.sharing === 'live' ? `Sharing this screen with ${peerName}.` : sess.sharing === 'starting' ? 'Choose what to share…' : 'Waiting for the screen stream…'))
           : link.state !== 'paired'
             ? Card({ title: 'Handshake', children: [timeline(ctx)] })
             : stage,
@@ -142,7 +150,7 @@ function statSound(mode: string | null, audio: 'none' | 'muted' | 'on', sending:
   // Opus sends next to nothing between sounds, so 0 kbps means silence, not a fault.
   const rate = kbps == null ? '' : kbps > 0 ? `${kbps} kbps · ` : 'silence · ';
   let text = '—';
-  if (mode === 'share') text = sending ? `${rate}sending` : 'not shared';
+  if (mode === 'share' || sending) text = sending ? `${rate}sending` : 'not shared';
   else if (audio !== 'none') text = `${rate}${audio === 'on' ? 'playing' : 'muted'}`;
   return h('span', { 'data-testid': 'stat-sound' }, text);
 }

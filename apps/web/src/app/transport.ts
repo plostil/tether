@@ -5,6 +5,7 @@
 
 import type { DeviceCapabilities, StaticKeypair } from '@tether/protocol/browser';
 import { BrokerClient, type IBrokerClient } from '../broker-client.ts';
+import { normalizeBrokerUrl } from '../broker-url.ts';
 import { LoopbackHub, LoopbackBrokerClient } from '../loopback.ts';
 
 export interface ClientSpec {
@@ -24,7 +25,8 @@ export interface ClientSpec {
 export type Transport = { kind: 'ws'; serverUrl: string } | { kind: 'loopback'; hub: LoopbackHub };
 
 export function chooseTransport(opts: { brokerUrl: string; backend: boolean; forced: boolean }): Transport {
-  if (opts.brokerUrl) return { kind: 'ws', serverUrl: opts.brokerUrl };
+  const explicit = normalizeBrokerUrl(opts.brokerUrl);
+  if (explicit) return { kind: 'ws', serverUrl: explicit };
   if (opts.forced || !opts.backend) return { kind: 'loopback', hub: new LoopbackHub() };
   const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
   return { kind: 'ws', serverUrl: `${wsProto}://${location.host}/signal` };

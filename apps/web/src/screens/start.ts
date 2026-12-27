@@ -23,7 +23,7 @@ export const StartScreen: Screen = (root, ctx) => {
       mode: 'share',
       icon: 'share',
       title: 'Share this screen',
-      desc: canCaptureAudio ? 'Show this screen, and its sound, to a paired device.' : canShareScreen ? 'Show this screen to a paired device.' : 'Needs Chrome/Edge opened via http://localhost.',
+      desc: canCaptureAudio ? 'Show this screen, and its sound, to a paired device.' : canShareScreen ? 'Show this screen to a paired device.' : 'Needs a desktop browser, on http://localhost or https.',
       disabled: !canShareScreen,
     },
     { mode: 'iphone', icon: 'phone', title: 'Control an iPhone', desc: 'Drive an iPhone over USB (bridge required).' },

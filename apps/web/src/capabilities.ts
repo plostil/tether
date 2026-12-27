@@ -34,19 +34,21 @@ export function browserCapabilities(mode: Mode | null): DeviceCapabilities {
   // In iPhone mode this PC proxies a USB-attached iPhone: it can be viewed (the
   // MJPEG screen re-shared over WebRTC) and controlled ('wda', input forwarded
   // to the bridge). Otherwise a browser page cannot be controlled (no injection
-  // API) and can only be viewed when it can actually capture a screen.
+  // API) and can only be viewed when it can actually capture a screen. That
+  // holds in view mode too: the peer may ask, and the user decides.
   const iphone = mode === 'iphone';
+  const canShare = canShareScreen && mode !== 'text';
   return {
     platform,
     remoteView: {
-      canBeViewed: iphone || (canShareScreen && (mode === 'share' || mode === null)),
+      canBeViewed: iphone || canShare,
       canView: true,
       unattended: false,
     },
     remoteControl: { controllableVia: iphone ? 'wda' : 'none', canControlPeer: true },
     audioRouting: {
       // The PC's sound travels with its screen when the browser can capture it.
-      canExportMediaAudio: !iphone && canCaptureAudio && (mode === 'share' || mode === null),
+      canExportMediaAudio: !iphone && canShare && canCaptureAudio,
       canPresentVirtualDevice: false,
       canSplitDuplexLoop: false,
     },

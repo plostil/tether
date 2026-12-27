@@ -6,7 +6,8 @@ import { Fingerprint } from '../ui/fingerprint.ts';
 import { HandshakeTimeline } from '../ui/handshake-timeline.ts';
 import { Skeleton } from '../ui/skeleton.ts';
 import { renderQr } from '../qr.ts';
-import { encodePairUrl, parsePairFragment, type PairBlob } from '../pairing.ts';
+import { encodePairUrl, parsePairBroker, parsePairFragment, type PairBlob } from '../pairing.ts';
+import { shareablePageUrl } from '../broker-url.ts';
 import { toB64 } from '../b64.ts';
 import { launchDemo } from '../app/demo-launch.ts';
 import type { Mode } from '../capabilities.ts';
@@ -38,30 +39,42 @@ function mountHost(root: HTMLElement, ctx: AppContext, mode: Mode): () => void {
   const codeEl = h('div', { class: 'mono', style: 'font-size:var(--fs-2xl);letter-spacing:.18em', 'data-testid': 'join-code' }, '······');
   const blob: PairBlob = { id: ctx.myId, key: toB64(ctx.identity.publicKey) };
 
-  // Build the QR + code once the page client is registered (so a token exists).
-  const setup = async () => {
-    let host = location.hostname;
+  const drawQr = async () => {
+    let lan: string | undefined;
     if (!ctx.standalone) {
       // Only a real broker knows this PC's LAN address; a static host has no
       // such endpoint (and would just answer 404).
       try {
-        const info = (await (await fetch('/net-info')).json()) as { lanAddresses: string[] };
-        if (info.lanAddresses[0]) host = info.lanAddresses[0];
+        const info = (await (await fetch('net-info')).json()) as { lanAddresses: string[] };
+        lan = info.lanAddresses[0];
       } catch {
-        /* fall back to current host */
+        /* fall back to this page's own address */
       }
     }
-    renderQr(qrCanvas, encodePairUrl(blob, host, location.port));
+    const url = encodePairUrl(blob, shareablePageUrl(location, lan), ctx.linkBroker);
+    qrCanvas.dataset.url = url;
+    renderQr(qrCanvas, url);
+  };
+  void drawQr();
+
+  // A join code needs a session token and dies with its connection, so mint one
+  // on every registration: a sleeping broker can take a minute to answer the
+  // first, and a dropped connection registers again.
+  const mintCode = async () => {
+    if (!ctx.client.sessionToken) return;
     try {
-      if (ctx.client.sessionToken) {
-        const res = await fetch('/pair-code', { method: 'POST', headers: { authorization: `Bearer ${ctx.client.sessionToken}` } });
-        if (res.ok) codeEl.textContent = ((await res.json()) as { code: string }).code;
-      }
+      const res = await fetch(`${ctx.apiBase}/pair-code`, { method: 'POST', headers: { authorization: `Bearer ${ctx.client.sessionToken}` } });
+      codeEl.textContent = res.ok ? ((await res.json()) as { code: string }).code : '——————';
     } catch {
       codeEl.textContent = '——————';
     }
   };
-  void setup();
+  if (ctx.client.isRegistered) void mintCode();
+  const offClient = ctx.client.on((e) => {
+    if (e.t !== 'state') return;
+    if (e.state === 'registered') void mintCode();
+    else codeEl.textContent = '······';
+  });
 
   // Start listening as the responder.
   ctx.session.start({ role: 'responder', mode });
@@ -105,10 +118,20 @@ function mountHost(root: HTMLElement, ctx: AppContext, mode: Mode): () => void {
   };
   const off = ctx.store.subscribe(paint);
   paint();
-  return off;
+  return () => {
+    off();
+    offClient();
+  };
 }
 
 function mountJoin(root: HTMLElement, ctx: AppContext, route: import('../app/router.ts').Route): () => void {
+  // The transport is fixed at load, so a link that names another broker (pasted,
+  // or opened in a tab already running Tether) needs a fresh load to reach it.
+  const wanted = parsePairBroker(location.hash);
+  if (wanted && wanted !== ctx.serverUrl) {
+    location.reload();
+    return () => {};
+  }
   const blobParam = route.query.get('blob');
   const fromQr = blobParam ? parsePairFragment(`?blob=${blobParam}`) : null;
 
@@ -129,7 +152,7 @@ function mountJoin(root: HTMLElement, ctx: AppContext, route: import('../app/rou
     if (code.length !== 6) return;
     err.replaceChildren();
     try {
-      const res = await fetch(`/pair-code/${encodeURIComponent(code)}`);
+      const res = await fetch(`${ctx.apiBase}/pair-code/${encodeURIComponent(code)}`);
       if (!res.ok) {
         err.replaceChildren(Banner({ tone: 'fault', message: 'That code did not work — it may have expired or been used up.' }));
         return;
@@ -140,8 +163,11 @@ function mountJoin(root: HTMLElement, ctx: AppContext, route: import('../app/rou
     }
   };
   const resolveLink = () => {
-    const blob = parsePairFragment(linkInput.value.trim().replace(/^[^#]*/, ''));
-    if (blob) startWith(blob, 'link');
+    const hash = linkInput.value.trim().replace(/^[^#]*/, '');
+    const blob = parsePairFragment(hash);
+    const broker = parsePairBroker(hash);
+    if (blob && broker && broker !== ctx.serverUrl) location.hash = hash; // reloads, see above
+    else if (blob) startWith(blob, 'link');
     else err.replaceChildren(Banner({ tone: 'fault', message: 'That does not look like a Tether pairing link.' }));
   };
 
