@@ -44,6 +44,8 @@ Sharing a screen needs a Chromium browser, such as Chrome or Edge, opened throug
 
 **Built with:** TypeScript, Node.js, WebRTC and the Noise protocol.
 
+I built this with help from Claude, an AI assistant.
+
 ## License
 
-Placeholder — see [`LICENSE`](LICENSE). Note the HEVC patent-pool exposure flagged in SPEC §4 before shipping a codec default.
+[MIT](LICENSE). The HEVC video codec may need separate patent licences; see section 4 of the [specification](docs/SPEC.md).
