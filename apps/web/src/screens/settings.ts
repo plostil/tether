@@ -7,6 +7,7 @@ import { toast } from '../ui/toast.ts';
 import { clearKnownPeers } from '../known-peers.ts';
 import { exportIdentitySeed, regenerateIdentity } from '../identity-store.ts';
 import { defaultDeviceName, type Theme } from '../app/settings.ts';
+import { normalizeBrokerUrl } from '../broker-url.ts';
 import type { Screen } from '../app.ts';
 
 export const SettingsScreen: Screen = (root, ctx) => {
@@ -20,8 +21,18 @@ export const SettingsScreen: Screen = (root, ctx) => {
   ) as HTMLSelectElement;
   themeSel.addEventListener('change', () => ctx.saveSettings({ theme: themeSel.value as Theme }));
 
-  const brokerInput = h('input', { class: 'input mono', value: s.brokerUrl, placeholder: 'wss://your-broker/signal (default: this server)', style: 'flex:1' }) as HTMLInputElement;
-  brokerInput.addEventListener('change', () => ctx.saveSettings({ brokerUrl: brokerInput.value.trim() }));
+  const brokerInput = h('input', { class: 'input mono', value: s.brokerUrl, placeholder: 'wss://your-broker/signal (default: this server)', style: 'flex:1', 'data-testid': 'broker-input' }) as HTMLInputElement;
+  brokerInput.addEventListener('change', () => {
+    const typed = brokerInput.value.trim();
+    const brokerUrl = typed ? normalizeBrokerUrl(typed) : '';
+    if (brokerUrl === null) {
+      toast('warn', 'That is not a broker address. Use one like wss://broker.example.com/signal.');
+      return;
+    }
+    brokerInput.value = brokerUrl;
+    ctx.saveSettings({ brokerUrl });
+    toast('secure', 'Broker saved. Reload the page to use it.');
+  });
 
   const exportIdentity = () => {
     const seed = exportIdentitySeed();

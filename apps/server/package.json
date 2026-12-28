@@ -13,6 +13,7 @@
     "dev": "node src/index.ts",
     "start": "node src/index.ts",
     "test": "node --test \"test/**/*.test.ts\"",
+    "check:live": "node test/live-check.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

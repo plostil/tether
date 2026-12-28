@@ -58,7 +58,8 @@ tether/
 1. Once, in an **admin** PowerShell: `powershell -ExecutionPolicy Bypass -File scripts\allow-firewall.ps1` (opens inbound TCP 8080 on private networks and prints this PC's LAN address).
 2. `npm run dev` on the PC, opened via `http://localhost:8080` (a secure context, required for screen capture).
 3. Choose a mode, then **Pair a device (host)**. Scan the QR with the phone's camera, or type the 6-character code into Tether on the other device.
-4. Both sides show the same verified fingerprint. Compare them — that is the trust anchor.
+4. Unless the host chose **Share this screen**, each side that can share its screen now offers to. Pick one.
+5. Both sides show the same verified fingerprint. Compare them — that is the trust anchor.
 
 ## Control an iPhone from the PC
 
@@ -76,7 +77,7 @@ npm run typecheck
 ## Current limitations (stated plainly)
 
 - **LAN-only without TURN.** With no TURN server configured the app uses STUN and direct host candidates, so sessions across networks (behind CGNAT or symmetric NAT) will not connect. Add `TURN_URIS` + `TURN_SECRET`; see [`docs/DEPLOY.md`](DEPLOY.md).
-- **Browser screen sharing needs a Chromium browser opened via `localhost`.** `getDisplayMedia` requires a secure context; the LAN URL is not one. iPhone Safari has no screen-capture API, so a phone can view but not share.
+- **Browser screen sharing needs `localhost` or https.** `getDisplayMedia` requires a secure context; the plain-http LAN URL is not one, but a [deployed broker](DEPLOY.md) is. iPhone Safari has no screen-capture API, so a phone can view but not share.
 - **PC sound comes only from Chrome or Edge on a desktop, and only if you tick it.** The screen picker offers "Share tab audio" for a tab and, at least on Windows and ChromeOS, "Also share system audio" for the whole screen. Untick it and the session is video only. On the receiving device the sound starts muted until you tap "Turn sound on", because browsers only play sound after a tap.
 - **A browser page cannot be controlled.** OS input injection needs the native clients (Android AccessibilityService, Windows SendInput) or, for iPhone, the USB bridge. The UI says so rather than pretending.
 - **iPhone control is attended and USB-only,** with a developer-signed runner that a free Apple ID must re-sign weekly, and an MJPEG stream around 10–15 fps.

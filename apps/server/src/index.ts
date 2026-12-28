@@ -25,7 +25,7 @@ if (!config.webRoot) {
   if (existsSync(join(dist, 'index.html'))) config.webRoot = dist;
 }
 
-const { server } = createBrokerServer(config);
+const { server, closeSockets } = createBrokerServer(config);
 
 server.listen(config.port, config.host, () => {
   console.log(
@@ -47,3 +47,15 @@ server.listen(config.port, config.host, () => {
     console.log('[tether] no TURN configured — internet-relayed sessions will fail (SPEC §4); LAN is fine. Set TURN_URIS + TURN_SECRET.');
   }
 });
+
+// Containers run this as PID 1, where an unhandled SIGTERM is ignored and every
+// deploy would wait for the kill timeout. Clients see 1001 and reconnect.
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(sig, () => {
+    console.log(`[tether] ${sig}: closing connections`);
+    server.close(() => process.exit(0));
+    closeSockets();
+    server.closeIdleConnections();
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}

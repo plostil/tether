@@ -36,6 +36,7 @@ export class VirtualDevice {
 
   constructor(
     newClient: (spec: ClientSpec) => IBrokerClient,
+    private readonly apiBase: string,
     desktop: VirtualDevice['desktop'],
     onEvent?: (e: LinkEvent) => void,
   ) {
@@ -103,7 +104,7 @@ export class VirtualDevice {
         this.source = null;
       },
     );
-    await src.start(await fetchIceServers(this.link.sessionToken), async () => this.desktop.stream());
+    await src.start(await fetchIceServers(this.apiBase, this.link.sessionToken), async () => this.desktop.stream());
     this.source = src;
   }
 

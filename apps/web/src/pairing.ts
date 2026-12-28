@@ -6,17 +6,28 @@
  */
 
 import { fromB64Url, toB64Url } from './b64.ts';
+import { normalizeBrokerUrl } from './broker-url.ts';
 
 export interface PairBlob {
   id: string;
   key: string; // base64 (standard) raw X25519 public key
 }
 
-/** Build the full pairing URL a phone opens after scanning the QR. */
-export function encodePairUrl(blob: PairBlob, host: string, port: string): string {
+/**
+ * Build the full pairing URL a phone opens after scanning the QR. `broker` is
+ * named only when it is not the server the page itself comes from; the other
+ * device could not guess it.
+ */
+export function encodePairUrl(blob: PairBlob, pageUrl: string, broker?: string): string {
   const frag = toB64Url(new TextEncoder().encode(JSON.stringify(blob)));
-  const portPart = port && port !== '80' ? `:${port}` : '';
-  return `http://${host}${portPart}/#/pair/join?blob=${frag}`;
+  return `${pageUrl}#/pair/join?blob=${frag}${broker ? `&broker=${encodeURIComponent(broker)}` : ''}`;
+}
+
+/** The broker a pairing link names, or null when it names none (or a bad one). */
+export function parsePairBroker(hash: string): string | null {
+  const raw = hash.match(/^#?\/pair\/join\?(.*)$/)?.[1];
+  const broker = raw ? new URLSearchParams(raw).get('broker') : null;
+  return broker ? normalizeBrokerUrl(broker) : null;
 }
 
 /** Parse a pairing blob out of a location hash, tolerating both the legacy

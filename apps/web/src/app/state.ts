@@ -32,6 +32,9 @@ export interface SessionView {
   audio: 'none' | 'muted' | 'on';
   /** Why the offered sound may not play here (audio-route gate), if it may not. */
   audioRefused: string | null;
+  /** This device's own screen: not involved, asked for by the peer (waiting for
+   *  the user), being captured, streaming, or stopped after streaming. */
+  sharing: 'no' | 'asked' | 'starting' | 'live' | 'stopped';
   /** Sharing side: the capture carries this PC's sound. */
   sendingAudio: boolean;
   fault: string | null;
@@ -52,6 +55,6 @@ export const initialState: AppState = {
   online: true,
   mode: null,
   link: { state: 'idle', fault: null, steps: {}, peer: null, sessionFingerprint: null },
-  session: { kind: null, rtcState: null, dtlsState: null, stats: null, hasVideo: false, path: null, stalled: false, audio: 'none', audioRefused: null, sendingAudio: false, fault: null, refused: null },
+  session: { kind: null, rtcState: null, dtlsState: null, stats: null, hasVideo: false, path: null, stalled: false, audio: 'none', audioRefused: null, sharing: 'no', sendingAudio: false, fault: null, refused: null },
   presence: {},
 };

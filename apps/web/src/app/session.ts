@@ -50,6 +50,8 @@ export class SessionController {
   readonly videoEl: HTMLVideoElement;
   private link: SecureLink | null = null;
   private source: ScreenShareSource | null = null;
+  /** A capture still being picked or negotiated; cleared if the session ends. */
+  private startingSource: ScreenShareSource | null = null;
   private sink: ScreenShareSink | null = null;
   private sampler: RtcStatsSampler | null = null;
   private peerCaps: DeviceCapabilities | null = null;
@@ -76,6 +78,8 @@ export class SessionController {
     private readonly identity: StaticKeypair,
     private readonly store: Store<AppState>,
     private readonly myName: () => string,
+    /** The broker's HTTP address, for /ice. */
+    private readonly apiBase: string,
   ) {
     this.videoEl = document.createElement('video');
     this.videoEl.autoplay = true;
@@ -101,7 +105,7 @@ export class SessionController {
     this.store.set({
       mode: opts.mode,
       link: { state: 'idle', fault: null, steps: {}, peer: opts.peer ? { id: opts.peer.id, name: opts.label ?? null, caps: null } : null, sessionFingerprint: null },
-      session: { kind: opts.mode, rtcState: null, dtlsState: null, stats: null, hasVideo: false, path: null, stalled: false, audio: 'none', audioRefused: null, sendingAudio: false, fault: null, refused: null },
+      session: { kind: opts.mode, rtcState: null, dtlsState: null, stats: null, hasVideo: false, path: null, stalled: false, audio: 'none', audioRefused: null, sharing: 'no', sendingAudio: false, fault: null, refused: null },
     });
 
     this.sink = new ScreenShareSink(
@@ -202,11 +206,15 @@ export class SessionController {
         return;
       case 'view-request':
         // The peer wants to see our screen. In iPhone mode that is the bridge's
-        // MJPEG-canvas (screenProvider); otherwise real getDisplayMedia.
-        void this.shareScreen(this.screenProvider ?? undefined);
+        // MJPEG-canvas, and in share mode the user has already said yes. In any
+        // other mode ask: both sides may be here to view, the user picks who
+        // shares, and browsers want a tap before they open the picker.
+        if (this.screenProvider) void this.shareScreen(this.screenProvider);
+        else if (this.opts?.mode === 'share') void this.shareScreen();
+        else if (this.caps.remoteView.canBeViewed && !this.source && !this.startingSource) this.setSharing('asked');
         return;
       case 'session-offer':
-        await this.sink?.handleOffer(msg, await fetchIceServers(this.link?.sessionToken ?? null), {
+        await this.sink?.handleOffer(msg, await fetchIceServers(this.apiBase, this.link?.sessionToken ?? null), {
           localCaps: this.caps,
           peerCaps: this.peerCaps,
           localId: this.client.deviceId,
@@ -236,25 +244,39 @@ export class SessionController {
     }
   }
 
+  private setSharing(sharing: AppState['session']['sharing']): void {
+    this.store.set((s) => ({ session: { ...s.session, sharing } }));
+  }
+
   /** Capture this screen (real getDisplayMedia) and stream it to the peer. */
   async shareScreen(provider: MediaStreamProvider = displayMediaProvider()): Promise<void> {
-    if (this.source) return;
+    if (this.source || this.startingSource) return;
     const src = new ScreenShareSource(
       (m) => this.relay(m),
       () => {
+        if (this.source !== src) return;
         this.source = null;
-        this.store.set((s) => ({ session: { ...s.session, sendingAudio: false } }));
+        this.store.set((s) => ({ session: { ...s.session, sharing: 'stopped', sendingAudio: false } }));
       },
     );
+    this.startingSource = src;
+    this.store.set((s) => ({ session: { ...s.session, sharing: 'starting', fault: null } }));
     try {
-      await src.start(await fetchIceServers(this.link?.sessionToken ?? null), provider);
+      await src.start(fetchIceServers(this.apiBase, this.link?.sessionToken ?? null), provider);
     } catch (e) {
+      if (this.startingSource !== src) return;
+      this.startingSource = null;
       const fault = e as CaptureFault;
-      this.store.set((s) => ({ session: { ...s.session, fault: fault.message ?? 'Screen capture failed.' } }));
+      this.store.set((s) => ({ session: { ...s.session, sharing: 'asked', fault: fault.message ?? 'Screen capture failed.' } }));
       return;
     }
+    if (this.startingSource !== src) {
+      src.stop('the session ended first', false); // don't keep capturing for nobody
+      return;
+    }
+    this.startingSource = null;
     this.source = src;
-    this.store.set((s) => ({ session: { ...s.session, sendingAudio: src.hasAudio } }));
+    this.store.set((s) => ({ session: { ...s.session, sharing: 'live', sendingAudio: src.hasAudio } }));
     this.startSampler(src.pc!, 'outbound');
   }
 
@@ -361,6 +383,8 @@ export class SessionController {
     this.sampler = null;
     this.source?.stop('link degraded', false);
     this.source = null;
+    this.startingSource = null;
+    this.setSharing('no');
     this.sink?.stop('link degraded', false);
     this.videoEl.srcObject = null;
     this.videoEl.muted = true;
@@ -374,7 +398,7 @@ export class SessionController {
     this.opts = null;
     this.screenProvider = null;
     this.inputForwarder = null;
-    this.store.set({ mode: null, session: { kind: null, rtcState: null, dtlsState: null, stats: null, hasVideo: false, path: null, stalled: false, audio: 'none', audioRefused: null, sendingAudio: false, fault: null, refused: null } });
+    this.store.set({ mode: null, session: { kind: null, rtcState: null, dtlsState: null, stats: null, hasVideo: false, path: null, stalled: false, audio: 'none', audioRefused: null, sharing: 'no', sendingAudio: false, fault: null, refused: null } });
   }
 }
 

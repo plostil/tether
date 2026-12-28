@@ -30,7 +30,7 @@ jobs:
       - name: Install Chromium for Playwright
         run: npx playwright install --with-deps chromium
         working-directory: apps/web
-      - name: "E2E: demo over the broker, and the static-host (Pages) shape"
+      - name: "E2E: demo, the static-host (Pages) shape, two devices via a broker elsewhere"
         run: npm run test:e2e
         working-directory: apps/web
       - uses: actions/upload-artifact@v4
@@ -39,3 +39,23 @@ jobs:
           name: playwright-traces
           path: apps/web/test-results
           if-no-files-found: ignore
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: docker build -t tether-broker .
+      - name: "Smoke test: the image serves the app, pairs over /signal, and stops on SIGTERM"
+        run: |
+          docker run -d --name tether -p 8080:8080 tether-broker
+          for i in $(seq 30); do curl -fs localhost:8080/health && break; sleep 1; done
+          curl -fs localhost:8080/ | grep -q app.js
+          npm run check:live -w apps/server
+          docker stop -t 8 tether
+          test "$(docker inspect tether --format '{{.State.ExitCode}}')" = 0

@@ -1,0 +1,21 @@
+# Render Blueprint: the broker and the web app on one https origin.
+# Dashboard -> New -> Blueprint -> pick this repository. See docs/DEPLOY.md.
+services:
+  - type: web
+    name: tether
+    runtime: docker
+    # Free instances sleep when idle; the first visit after that takes a while.
+    plan: free
+    # Presence and join codes live in memory, so run exactly one instance.
+    numInstances: 1
+    healthCheckPath: /health
+    envVars:
+      # Render only appends to x-forwarded-for, so its entries can't be trusted
+      # by position. Its edge is Cloudflare, which overwrites this one.
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
+      # Optional, for networks that block direct connections (docs/DEPLOY.md):
+      # - key: TURN_URIS
+      #   value: turn:turn.example.com:3478?transport=udp
+      # - key: TURN_SECRET
+      #   sync: false

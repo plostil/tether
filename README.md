@@ -34,7 +34,7 @@ Open <http://localhost:8080> and click **Try the demo**.
 | Android and Windows apps | Early scaffolds only |
 | Connecting across different networks | Needs a [TURN server](docs/DEPLOY.md) |
 
-Sharing a screen needs a Chromium browser, such as Chrome or Edge, opened through `localhost`. An iPhone can watch a screen but can't share its own from the browser.
+Sharing a screen needs a Chromium browser, such as Chrome or Edge, opened through `localhost` or https. An iPhone can watch a screen but can't share its own from the browser.
 
 ## More detail
 

@@ -4,9 +4,11 @@
  * Deliberately dependency-free so the broker runs on stock Node with no install
  * step. It implements exactly what the signaling protocol needs: the upgrade
  * handshake, masked client->server text frames (with 16/64-bit lengths),
- * server->client text frames, ping/pong, and close. Binary and fragmented
- * application frames are not used by our protocol; continuation is handled
- * defensively but the payloads are always single JSON text frames.
+ * server->client text frames, ping/pong, and close. A fragmented text message is
+ * reassembled (a proxy may split one); binary frames are not used and ignored.
+ *
+ * It faces the open internet, so everything a client can grow is bounded:
+ * message size, unsent output, sockets per address, and time to register.
  *
  * For production you may swap this for the `ws` package without touching
  * broker.ts — the Connection interface is the seam.
@@ -26,6 +28,9 @@ function acceptKey(clientKey: string): string {
     .digest('base64');
 }
 
+/** Unsent output a client may pile up by not reading, before it is dropped. */
+const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+
 let connSeq = 0;
 
 class WsConnection implements Connection {
@@ -39,12 +44,27 @@ class WsConnection implements Connection {
 
   send(msg: ServerMessage): void {
     if (this.closed) return;
-    this.socket.write(encodeTextFrame(JSON.stringify(msg)));
+    this.write(encodeTextFrame(JSON.stringify(msg)));
+  }
+
+  ping(): void {
+    if (!this.closed) this.write(encodeFrame(0x9, Buffer.alloc(0)));
+  }
+
+  /** Drop the socket at once, for a peer that is gone or not reading. */
+  terminate(): void {
+    this.closed = true;
+    this.socket.destroy(); // 'close' tells the broker
+  }
+
+  private write(frame: Buffer): void {
+    if (this.socket.writableLength > MAX_BUFFERED_BYTES) this.terminate();
+    else this.socket.write(frame);
   }
 
   sendPong(payload: Buffer): void {
     if (this.closed) return;
-    this.socket.write(encodeFrame(0xa, payload));
+    this.write(encodeFrame(0xa, payload));
   }
 
   close(code = 1000, reason = ''): void {
@@ -56,6 +76,8 @@ class WsConnection implements Connection {
     try {
       this.socket.write(encodeFrame(0x8, body));
       this.socket.end();
+      // A peer that never closes its half must not hold the socket open.
+      setTimeout(() => this.socket.destroy(), 2000).unref();
     } catch {
       /* socket already gone */
     }
@@ -98,20 +120,32 @@ class FrameDecoder {
   private readonly conn: WsConnection;
   private readonly onText: (text: string) => void;
   private readonly onClose: () => void;
+  private readonly maxBytes: number;
+  /** Payloads of a fragmented text message so far; null when not in one. */
+  private fragments: Buffer[] | null = null;
+  private fragmentBytes = 0;
 
-  constructor(conn: WsConnection, onText: (text: string) => void, onClose: () => void) {
+  constructor(conn: WsConnection, maxBytes: number, onText: (text: string) => void, onClose: () => void) {
+    this.maxBytes = maxBytes;
     this.conn = conn;
     this.onText = onText;
     this.onClose = onClose;
+  }
+
+  private fail(code: number, reason: string): void {
+    this.buf = Buffer.alloc(0);
+    this.conn.close(code, reason);
+    this.onClose();
   }
 
   push(chunk: Buffer): void {
     this.buf = Buffer.concat([this.buf, chunk]);
     // Loop while a full frame is available.
     for (;;) {
-      if (this.buf.length < 2) return;
+      if (this.conn.isClosed || this.buf.length < 2) return;
       const b0 = this.buf[0]!;
       const b1 = this.buf[1]!;
+      const fin = (b0 & 0x80) !== 0;
       const opcode = b0 & 0x0f;
       const masked = (b1 & 0x80) !== 0;
       let len = b1 & 0x7f;
@@ -130,8 +164,12 @@ class FrameDecoder {
 
       // All client->server frames MUST be masked (RFC 6455 §5.1).
       if (!masked) {
-        this.conn.close(1002, 'unmasked client frame');
-        this.onClose();
+        this.fail(1002, 'unmasked client frame');
+        return;
+      }
+      // Judge the declared length before buffering towards it.
+      if (len + this.fragmentBytes > this.maxBytes) {
+        this.fail(1009, 'message too big');
         return;
       }
       if (this.buf.length < offset + 4 + len) return; // wait for full frame
@@ -145,7 +183,23 @@ class FrameDecoder {
 
       switch (opcode) {
         case 0x1: // text
-          this.onText(payload.toString('utf8'));
+          if (fin) this.onText(payload.toString('utf8'));
+          else {
+            this.fragments = [payload];
+            this.fragmentBytes = len;
+          }
+          break;
+        case 0x0: // continuation
+          if (!this.fragments) break;
+          // Counting a byte per frame bounds a flood of empty ones too.
+          this.fragments.push(payload);
+          this.fragmentBytes += len + 1;
+          if (fin) {
+            const whole = Buffer.concat(this.fragments);
+            this.fragments = null;
+            this.fragmentBytes = 0;
+            this.onText(whole.toString('utf8'));
+          }
           break;
         case 0x8: // close
           this.conn.close(1000, '');
@@ -157,27 +211,43 @@ class FrameDecoder {
         case 0xa: // pong
           break;
         default:
-          // 0x0 continuation / 0x2 binary — unused by our protocol.
+          // 0x2 binary — unused by our protocol.
           break;
       }
     }
   }
 }
 
+export interface WebSocketOptions {
+  path: string;
+  maxMessageBytes: number;
+  maxConnections: number;
+  maxConnectionsPerIp: number;
+  registerTimeoutMs: number;
+  heartbeatIntervalMs: number;
+  pathOf: (req: IncomingMessage) => string | null;
+  ipOf: (req: IncomingMessage) => string;
+}
+
 /** Attach WebSocket signaling to an existing HTTP server, wired to the broker. */
-export function attachWebSocket(server: Server, broker: Broker, path = '/signal'): void {
-  server.on('upgrade', (req: IncomingMessage, socket: Duplex) => {
-    if (new URL(req.url ?? '/', 'http://localhost').pathname !== path) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
-      return;
-    }
+export function attachWebSocket(server: Server, broker: Broker, opts: WebSocketOptions): { closeSockets: () => void } {
+  const open = new Set<WsConnection>();
+  const perIp = new Map<string, number>();
+
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    // First of all: a reset on a socket with no listener would crash the process.
+    socket.on('error', () => socket.destroy());
+    const refuse = (status: string): void => {
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`, () => socket.destroy());
+    };
+
+    if (opts.pathOf(req) !== opts.path) return refuse('404 Not Found');
     const key = req.headers['sec-websocket-key'];
-    if (typeof key !== 'string') {
-      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
-      socket.destroy();
-      return;
-    }
+    if (typeof key !== 'string') return refuse('400 Bad Request');
+    const ip = opts.ipOf(req);
+    if (open.size >= opts.maxConnections) return refuse('503 Service Unavailable');
+    if ((perIp.get(ip) ?? 0) >= opts.maxConnectionsPerIp) return refuse('429 Too Many Requests');
+
     socket.write(
       'HTTP/1.1 101 Switching Protocols\r\n' +
         'Upgrade: websocket\r\n' +
@@ -186,10 +256,13 @@ export function attachWebSocket(server: Server, broker: Broker, path = '/signal'
     );
 
     const conn = new WsConnection(socket);
+    open.add(conn);
+    perIp.set(ip, (perIp.get(ip) ?? 0) + 1);
     broker.onConnect(conn);
 
     const decoder = new FrameDecoder(
       conn,
+      opts.maxMessageBytes,
       (text) => {
         let parsed: unknown;
         try {
@@ -203,8 +276,45 @@ export function attachWebSocket(server: Server, broker: Broker, path = '/signal'
       () => broker.onDisconnect(conn),
     );
 
-    socket.on('data', (chunk: Buffer) => decoder.push(chunk));
-    socket.on('close', () => broker.onDisconnect(conn));
-    socket.on('error', () => broker.onDisconnect(conn));
+    let lastSeen = Date.now();
+    const onData = (chunk: Buffer): void => {
+      lastSeen = Date.now();
+      broker.touch(conn);
+      try {
+        decoder.push(chunk);
+      } catch (e) {
+        console.error('[tether] message failed:', e);
+        conn.terminate();
+      }
+    };
+
+    // Browsers answer pings on their own. This keeps idle sockets alive through
+    // proxies, and notices a phone that left without closing: until then its
+    // peers would see it as online.
+    const heartbeat = setInterval(() => {
+      if (Date.now() - lastSeen > opts.heartbeatIntervalMs * 2.5) conn.terminate();
+      else conn.ping();
+    }, opts.heartbeatIntervalMs);
+    const registerTimer = setTimeout(() => {
+      if (!broker.isRegistered(conn)) conn.close(1008, 'register first');
+    }, opts.registerTimeoutMs);
+
+    socket.on('data', onData);
+    socket.on('close', () => {
+      clearInterval(heartbeat);
+      clearTimeout(registerTimer);
+      open.delete(conn);
+      const left = (perIp.get(ip) ?? 1) - 1;
+      if (left > 0) perIp.set(ip, left);
+      else perIp.delete(ip);
+      broker.onDisconnect(conn);
+    });
+    if (head.length) onData(head); // sent together with the upgrade request
   });
+
+  return {
+    closeSockets: () => {
+      for (const conn of open) conn.close(1001, 'server restarting');
+    },
+  };
 }

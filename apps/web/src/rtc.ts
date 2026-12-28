@@ -73,10 +73,10 @@ export function displayMediaProvider(): MediaStreamProvider {
 }
 
 /** ICE servers from the broker; empty list (host candidates only) on failure. */
-export async function fetchIceServers(sessionToken: string | null): Promise<IceServer[]> {
+export async function fetchIceServers(apiBase: string, sessionToken: string | null): Promise<IceServer[]> {
   if (!sessionToken) return [];
   try {
-    const res = await fetch('/ice', { headers: { authorization: `Bearer ${sessionToken}` } });
+    const res = await fetch(`${apiBase}/ice`, { headers: { authorization: `Bearer ${sessionToken}` } });
     if (!res.ok) return [];
     const cfg = (await res.json()) as { iceServers?: IceServer[] };
     return cfg.iceServers ?? [];
@@ -241,9 +241,11 @@ export class ScreenShareSource {
     return (this.stream?.getAudioTracks().length ?? 0) > 0;
   }
 
-  async start(iceServers: IceServer[], provider: MediaStreamProvider): Promise<void> {
+  /** `iceServers` may still be loading: the picker opens first, because the tap
+   *  that allows it goes stale within seconds. */
+  async start(iceServers: IceServer[] | Promise<IceServer[]>, provider: MediaStreamProvider): Promise<void> {
     this.stream = await provider(); // may throw a CaptureFault — caller surfaces it
-    const pc = new RTCPeerConnection({ iceServers });
+    const pc = new RTCPeerConnection({ iceServers: await iceServers });
     this.pc = pc;
     for (const track of this.stream.getTracks()) {
       pc.addTrack(track, this.stream);
@@ -314,6 +316,8 @@ export class ScreenShareSink {
   /** Why that sound may not play here (SPEC §2.2 audio-route gate), or null. */
   audioRefused: string | null = null;
   private sessionId: string | null = null;
+  /** Candidates that beat their offer: it waits on /ice while they trickle in. */
+  private early: IceCandidateMsg[] = [];
 
   constructor(
     private readonly send: (m: ControlMessage) => void,
@@ -356,13 +360,17 @@ export class ScreenShareSink {
     wireCandidate(offer.sessionId, pc, this.send);
     watchConnection(pc, (s) => this.onState?.(s), () => this.stop('connection lost', false));
     await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+    for (const c of this.early.splice(0)) if (c.sessionId === offer.sessionId) await addCandidate(pc, c);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     this.send({ t: 'session-answer', sessionId: offer.sessionId, accepted: true, sdp: answer.sdp! });
   }
 
   async handle(msg: IceCandidateMsg | SessionClose): Promise<void> {
-    if (msg.sessionId !== this.sessionId || !this.pc) return;
+    if (msg.sessionId !== this.sessionId || !this.pc) {
+      if (msg.t === 'ice-candidate') this.early = [...this.early.slice(-63), msg];
+      return;
+    }
     if (msg.t === 'ice-candidate') {
       await addCandidate(this.pc, msg);
       return;
